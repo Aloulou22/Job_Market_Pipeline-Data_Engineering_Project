@@ -1,0 +1,75 @@
+version: 2
+
+models:
+
+  - name: mart_job_offers
+    description: >
+      Unified job offers table merging Adzuna and Remotive after cross-source deduplication.
+      Enriched with freshness_score, days_since_posted, has_salary, tag_count.
+      Queried directly by the Streamlit dashboard and FastAPI.
+    columns:
+      - name: offer_id
+        description: Unique identifier across all sources
+        tests:
+          - unique
+          - not_null
+
+      - name: source
+        description: Data source (adzuna or remotive)
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["adzuna", "remotive"]
+
+      - name: title
+        tests:
+          - not_null
+
+      - name: freshness_score
+        description: "Score 1-5: 5=today, 4=last 3 days, 3=last week, 2=last 2 weeks, 1=older"
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4, 5]
+
+      - name: days_since_posted
+        description: Integer number of days since publication
+        tests:
+          - not_null
+
+      - name: has_salary
+        description: Boolean — true if any salary information is available
+        tests:
+          - not_null
+
+      - name: published_at
+        tests:
+          - not_null
+
+  - name: mart_job_stats
+    description: >
+      Pre-aggregated statistics for dashboard charts.
+      One row per (stat_type, dimension, source) combination.
+      stat_type values: tech, city, zone, contract, daily_volume.
+    columns:
+      - name: stat_type
+        description: Type of aggregation
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["tech", "city", "zone", "contract", "daily_volume"]
+
+      - name: dimension
+        description: The value being counted (e.g. "python", "Paris", "CDI")
+        tests:
+          - not_null
+
+      - name: offer_count
+        description: Number of distinct offers for this dimension
+        tests:
+          - not_null
+
+      - name: rank_in_type
+        description: Rank within stat_type ordered by offer_count desc (for top-N charts)
+        tests:
+          - not_null

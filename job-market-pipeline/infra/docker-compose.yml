@@ -1,0 +1,173 @@
+services:
+
+  # ── Zookeeper: Kafka's coordination service ───────────────────────────────
+  # Kafka needs Zookeeper to track brokers, topics, and consumer offsets.
+  # In production you'd use KRaft (Kafka without Zookeeper), but for local
+  # development this is simpler and well-supported.
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Kafka broker ──────────────────────────────────────────────────────────
+  # Single broker setup (sufficient for development).
+  # KAFKA_ADVERTISED_LISTENERS: the address Python clients connect to.
+  # PLAINTEXT_HOST://localhost:9092 -> for clients running on your machine.
+  # PLAINTEXT://kafka:29092         -> for clients running inside Docker network.
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"   # exposed to host (your Python scripts)
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 168    # keep messages 7 days
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ── Kafka UI: visual browser for topics and messages ─────────────────────
+  # Open http://localhost:8090 to see topics, partitions, messages in real time.
+  # Much easier than using kafka-console-consumer from the CLI.
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+
+  # ── MinIO: S3-compatible Data Lake ────────────────────────────────────────
+  # Stores raw Parquet files written by kafka_consumer.py.
+  # Console UI at http://localhost:9001 (login: minioadmin / minioadmin)
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── MinIO bucket init: create buckets on first startup ───────────────────
+  # Runs once then exits. Creates "jobs-raw" and "jobs-processed" buckets.
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/jobs-raw &&
+        mc mb --ignore-existing local/jobs-processed &&
+        echo 'Buckets ready.'
+      "
+
+  # ── Airflow: pipeline orchestration ──────────────────────────────────────
+  # Runs the DAGs that call adzuna_producer, remotive_producer, kafka_consumer.
+  # Web UI at http://localhost:8080 (login: admin / admin)
+  # Using LocalExecutor with SQLite for simplicity — good enough for 1 machine.
+  airflow:
+    build:
+      context: .
+      dockerfile: infra/airflow/Dockerfile
+    container_name: airflow
+    depends_on:
+      kafka:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "changeme_in_production"
+      # Pass your API keys through to Airflow DAGs
+      ADZUNA_APP_ID: ${ADZUNA_APP_ID}
+      ADZUNA_APP_KEY: ${ADZUNA_APP_KEY}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./ingestion:/opt/airflow/ingestion
+      - airflow_data:/opt/airflow
+
+  # ── Streamlit dashboard ───────────────────────────────────────────────────
+  # Visualization layer — reads from DuckDB which queries MinIO Parquet files.
+  # Available at http://localhost:8501
+  streamlit:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: streamlit
+    depends_on:
+      - minio
+    ports:
+      - "8501:8501"
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - ./dashboard:/app
+      - ./data:/data
+
+  # ── FastAPI: public REST API ──────────────────────────────────────────────
+  # Exposes /jobs and /stats endpoints.
+  # Swagger docs at http://localhost:8000/docs
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: fastapi
+    depends_on:
+      - minio
+    ports:
+      - "8000:8000"
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - ./data:/data
+
+volumes:
+  minio_data:
+  airflow_data:

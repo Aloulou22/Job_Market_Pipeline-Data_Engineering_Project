@@ -1,0 +1,14 @@
+
+    
+    
+
+select
+    offer_id as unique_field,
+    count(*) as n_records
+
+from "job_market"."main_staging"."stg_remotive"
+where offer_id is not null
+group by offer_id
+having count(*) > 1
+
+

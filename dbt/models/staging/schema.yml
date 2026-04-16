@@ -1,0 +1,94 @@
+version: 2
+
+models:
+
+  - name: stg_adzuna
+    description: >
+      Cleaned and deduplicated Adzuna job offers.
+      Reads from raw Parquet files in MinIO.
+      One row per unique offer_id (most recent fetch wins).
+    columns:
+      - name: offer_id
+        description: "Unique stable identifier. Format: adzuna_{external_id}"
+        tests:
+          - unique
+          - not_null
+
+      - name: source
+        description: Always "adzuna" in this model
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["adzuna"]
+
+      - name: title
+        description: Job title, trimmed
+        tests:
+          - not_null
+
+      - name: location_city
+        description: City extracted from "City, Region" format
+
+      - name: location_region
+        description: Region extracted from "City, Region" format
+
+      - name: contract_type
+        description: Standardized contract type (CDI, CDD / Freelance, Stage, Temps partiel, Non précisé)
+        tests:
+          - accepted_values:
+              values: ["CDI", "CDD / Freelance", "Stage", "Temps partiel", "Non précisé"]
+
+      - name: published_at
+        description: Offer publication date as timestamp
+        tests:
+          - not_null
+
+      - name: fetched_at
+        description: Timestamp when the offer was fetched by the producer
+        tests:
+          - not_null
+
+  - name: stg_remotive
+    description: >
+      Cleaned and deduplicated Remotive job offers.
+      HTML stripped from descriptions.
+      Location classified into geographic zones.
+    columns:
+      - name: offer_id
+        description: "Unique stable identifier. Format: remotive_{external_id}"
+        tests:
+          - unique
+          - not_null
+
+      - name: source
+        description: Always "remotive" in this model
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["remotive"]
+
+      - name: title
+        description: Job title, trimmed
+        tests:
+          - not_null
+
+      - name: location_zone
+        description: Geographic zone classified from free-form location string
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["Worldwide", "Europe", "Americas", "Other"]
+
+      - name: contract_type
+        description: Standardized contract type
+        tests:
+          - accepted_values:
+              values: ["CDI", "CDD / Freelance", "Stage", "Temps partiel", "Non précisé"]
+
+      - name: published_at
+        tests:
+          - not_null
+
+      - name: fetched_at
+        tests:
+          - not_null
